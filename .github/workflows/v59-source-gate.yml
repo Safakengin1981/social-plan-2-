@@ -35,3 +35,9 @@ jobs:
         env:
           SOCIALPLAN_DB: ${{ runner.temp }}/socialplan-ci.sqlite3
         run: python -m pytest -q
+      - name: Install mobile browser test runtime
+        run: |
+          python -m pip install 'playwright>=1.50,<2'
+          python -m playwright install --with-deps --only-shell chromium
+      - name: Exercise mobile UI with real FastAPI and SQLite
+        run: python tests/browser_real_api.py

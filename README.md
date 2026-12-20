@@ -244,3 +244,5 @@ henüz canlı ortamda doğrulanmamıştır. Eski servisi değiştirmeyin.
 - Sayımlar 200 kayıtla sınırlı değildir; zaman dilimi farkları hesaba katılır.
 - API sürümü 5.9. Kurulum yalnızca ayrı test dalından yapılmalıdır.
 - Instagram canlı bağlantısı ve otomatik yayın henüz doğrulanmadı. Gerçek veriler için kalıcı depolama ve doğrulanmış yedek gerekir.
+
+- Mobil tarayıcı testi: `python -m pip install playwright`, `python -m playwright install chromium`, ardından `python tests/browser_real_api.py`. Sistem Chromium kullanılacaksa `CHROMIUM_EXECUTABLE` tanımlanabilir. Testler tarihi dinamik olarak seçer ve üretim verisine dokunmaz.

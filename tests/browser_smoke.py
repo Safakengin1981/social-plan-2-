@@ -1,4 +1,5 @@
 """Local real-browser smoke test. Run: python tests/browser_smoke.py"""
+from datetime import datetime, timedelta
 import os, sys, tempfile, subprocess, time, socket
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -17,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
             except Exception: time.sleep(.15)
         else: raise RuntimeError('Server did not start')
         with sync_playwright() as p:
-            browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            browser=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox'])
             page=browser.new_page(viewport={'width':390,'height':844})
             errors=[]
             page.on('pageerror',lambda e: errors.append(str(e)))
@@ -32,11 +33,11 @@ with tempfile.TemporaryDirectory() as tmp:
             assert 'RHM Teras TEST' in page.locator('#who').inner_text()
             page.locator('[data-tab="create"]').click()
             page.locator('#caption').fill('Tarayıcı testi gönderisi')
-            page.locator('#scheduled').fill('2026-12-01T15:00')
+            page.locator('#scheduled').fill((datetime.now()+timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'))
             page.locator('#saveBtn').click()
             page.get_by_text('Tarayıcı testi gönderisi').wait_for(timeout=10000)
             page.get_by_role('button',name='Onayla').click()
-            page.get_by_text('Onaylı').wait_for(timeout=10000)
+            page.locator('#postlist .badge').filter(has_text='Onaylı').wait_for(timeout=10000)
             page.locator('#logoutBtn').click()
             page.locator('#auth').wait_for(state='visible',timeout=10000)
             assert not errors,errors

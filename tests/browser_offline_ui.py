@@ -2,7 +2,8 @@
 Run: python tests/browser_offline_ui.py
 This checks frontend behavior only; it does NOT prove live backend integration.
 """
-import json
+from datetime import datetime, timedelta
+import json, os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
@@ -29,6 +30,10 @@ def respond(route):
         assert state['registered'];state['logged']=True;return answer({'token':'test-token'})
     if path=='/api/me':return answer({'business':'RHM Teras TEST','email':'pilot@example.com','role':'admin'})
     if path=='/api/dashboard':return answer({'draft':sum(p['status']=='draft' for p in posts),'approved':sum(p['status']=='approved' for p in posts),'cancelled':0,'members':1})
+    if path=='/api/dashboard/overview':
+        pending=sum(p['status']=='draft' for p in posts)
+        return answer({'upcoming':posts[:8],'pending_approval':pending,'approved_past_due':0,'publish_job_counts':{},'alerts':[f'{pending} taslak onay bekliyor.'] if pending else []})
+    if path=='/api/admin/backup-status':return answer({'healthy':False,'message':'Test: yedekleme etkin değil'})
     if path=='/api/posts' and method=='POST':
         data=request.post_data_json;posts.append({'id':len(posts)+1,'caption':data['caption'],'scheduled_at':data['scheduled_at'],'status':'draft','media_id':None});return answer(posts[-1],201)
     if path=='/api/posts' and method=='GET':return answer(posts)
@@ -39,7 +44,7 @@ def respond(route):
     raise AssertionError(f'Unexpected UI request: {method} {path}')
 
 with sync_playwright() as p:
-    browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+    browser=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox'])
     page=browser.new_page(viewport={'width':390,'height':844},service_workers='block')
     errors=[]
     page.on('pageerror',lambda error: errors.append(str(error)))
@@ -54,11 +59,11 @@ with sync_playwright() as p:
     page.locator('#workspace').wait_for(state='visible')
     page.locator('[data-tab="create"]').click()
     page.locator('#caption').fill('Tarayıcı testi gönderisi')
-    page.locator('#scheduled').fill('2026-12-01T15:00')
+    page.locator('#scheduled').fill((datetime.now()+timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'))
     page.locator('#saveBtn').click()
     page.get_by_text('Tarayıcı testi gönderisi').wait_for()
     page.get_by_role('button',name='Onayla').click()
-    page.get_by_text('Onaylı').wait_for()
+    page.locator('#postlist .badge').filter(has_text='Onaylı').wait_for()
     page.locator('#logoutBtn').click()
     page.locator('#auth').wait_for(state='visible')
     assert not errors,errors

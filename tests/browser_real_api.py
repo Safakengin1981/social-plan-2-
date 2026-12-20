@@ -1,6 +1,7 @@
 """Chromium mobile end-to-end UI with REAL FastAPI app via in-process ASGI bridge.
 No external network/localhost. Tests UI, real auth, persistence, approval, logout.
 """
+from datetime import datetime, timedelta
 import os, sys, tempfile, importlib
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -14,7 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
     sys.modules.pop('app',None)
     app=importlib.import_module('app')
     with TestClient(app.app) as client, sync_playwright() as p:
-        browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+        browser=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),args=['--no-sandbox'])
         page=browser.new_page(viewport={'width':390,'height':844},service_workers='block')
         errors=[]
         page.on('pageerror',lambda error:errors.append(str(error)))
@@ -37,12 +38,20 @@ with tempfile.TemporaryDirectory() as tmp:
         page.locator('#workspace').wait_for(state='visible',timeout=15000)
         page.locator('[data-tab="create"]').click()
         page.locator('#caption').fill('Gerçek API ile tarayıcı testi')
-        page.locator('#scheduled').fill('2026-12-01T15:00')
+        page.locator('#scheduled').fill((datetime.now()+timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'))
         page.locator('#saveBtn').click()
         page.get_by_text('Gerçek API ile tarayıcı testi').wait_for(timeout=15000)
+        page.locator('[data-tab="dashboard"]').click()
+        page.locator('#upcomingList').get_by_text('Gerçek API ile tarayıcı testi',exact=False).wait_for(timeout=15000)
+        assert page.locator('#statDraft').inner_text()=='1'
+        assert 'onay bekliyor' in page.locator('#dashboardAlerts').inner_text()
+        page.locator('[data-tab="posts"]').click()
         page.get_by_role('button',name='Onayla').click()
-        page.get_by_text('Onaylı').wait_for(timeout=15000)
-        assert client.get('/api/health').status_code==200
+        page.locator('#postlist .badge').filter(has_text='Onaylı').wait_for(timeout=15000)
+        page.locator('[data-tab="dashboard"]').click()
+        page.locator('#upcomingList').get_by_text('Onaylı',exact=False).wait_for(timeout=15000)
+        assert page.locator('#statApproved').inner_text()=='1'
+        assert client.get('/api/health').json()['version']=='5.9' 
         page.locator('#logoutBtn').click()
         page.locator('#auth').wait_for(state='visible',timeout=15000)
         assert not errors,errors

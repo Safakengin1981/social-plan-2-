@@ -4,12 +4,15 @@ from urllib.parse import urlencode, urlparse
 from datetime import datetime, timezone, timedelta
 from contextlib import contextmanager, asynccontextmanager
 from fastapi import FastAPI, HTTPException, Header, UploadFile, File
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, Response
 from pydantic import BaseModel, Field
+from database import backend, postgres_connection, setup_postgres
 from token_vault import setup_vault, save_token, delete_token, load_token
 from instagram_oauth import exchange_code, exchange_long_lived_token, refresh_long_lived_token
 
 ROOT=Path(__file__).resolve().parent
+BACKEND=backend()
+POSTGRES=BACKEND=='postgres'
 DB=Path(os.environ.get('SOCIALPLAN_DB', str(ROOT/'data'/'socialplan.sqlite3')))
 # Fail closed when production expects a mounted persistent volume.
 # /var/data is the designated Render disk mount; check mountpoint via /proc/mounts.
@@ -25,21 +28,36 @@ def require_persistent_storage():
     if not any(line.split()[1] == '/var/data' for line in mounts if len(line.split()) >= 2):
         raise RuntimeError('Kalıcı disk /var/data konumunda bağlı değil; başlatma durduruldu')
 
-require_persistent_storage()
-DB.parent.mkdir(parents=True,exist_ok=True)
+if POSTGRES:
+    if os.environ.get('SOCIALPLAN_AUTO_BACKUP')=='1':
+        raise RuntimeError('SQLite yedekleyicisi PostgreSQL ile kullanılamaz; harici yedek yapılandırması gerekli')
+else:
+    require_persistent_storage()
+    DB.parent.mkdir(parents=True,exist_ok=True)
 @asynccontextmanager
 async def lifespan(application):
-    from scheduler import start
-    start()
+    if not POSTGRES:
+        from scheduler import start
+        start()
     yield
 
-app=FastAPI(title='SocialPlan',version='5.9',docs_url=None,redoc_url=None,lifespan=lifespan)
+app=FastAPI(title='SocialPlan',version='6.0',docs_url=None,redoc_url=None,lifespan=lifespan)
 MEDIA=Path(os.environ.get('SOCIALPLAN_MEDIA',str(DB.parent/'media')))
-MEDIA.mkdir(parents=True,exist_ok=True)
+if not POSTGRES: MEDIA.mkdir(parents=True,exist_ok=True)
 MAX_UPLOAD=25*1024*1024
+# Test storage cap preserves headroom on the free Postgres project.
+MAX_PG_MEDIA_BYTES=150*1024*1024
+if POSTGRES:
+    import psycopg
+    INTEGRITY_ERRORS=(sqlite3.IntegrityError, psycopg.IntegrityError)
+else:
+    INTEGRITY_ERRORS=(sqlite3.IntegrityError,)
 
 @contextmanager
 def db():
+    if POSTGRES:
+        with postgres_connection() as c: yield c
+        return
     c=sqlite3.connect(DB,timeout=15)
     c.row_factory=sqlite3.Row
     c.execute('PRAGMA foreign_keys=ON')
@@ -51,6 +69,9 @@ def db():
     finally: c.close()
 
 def setup():
+    if POSTGRES:
+        setup_postgres()
+        return
     with db() as c:
         c.executescript('''CREATE TABLE IF NOT EXISTS businesses(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,business_id INTEGER NOT NULL,email TEXT NOT NULL UNIQUE,salt TEXT NOT NULL,hash TEXT NOT NULL,role TEXT NOT NULL,FOREIGN KEY(business_id) REFERENCES businesses(id));
@@ -97,6 +118,7 @@ class Register(BaseModel):
     business:str=Field(min_length=2,max_length=120)
     email:str
     password:str
+    invite_code:str|None=Field(default=None,max_length=128)
 class Login(BaseModel):
     email:str
     password:str
@@ -113,15 +135,15 @@ class Member(BaseModel):
     role:str
 
 @app.get('/api/health')
-def health(): return {'status':'ok','version':'5.9'}
+def health(): return {'status':'ok','version':'6.0','registration_invite_required':bool(os.environ.get('SOCIALPLAN_REGISTRATION_INVITE'))}
 @app.get('/api/ready')
 def ready():
     try:
         with db() as c:
             c.execute('SELECT 1').fetchone()
-        if not MEDIA.is_dir():
+        if not POSTGRES and not MEDIA.is_dir():
             raise OSError('Medya dizini bulunamadı')
-        return {'status': 'ready', 'database': 'reachable', 'media': 'reachable'}
+        return {'status': 'ready', 'database': 'reachable', 'media': 'reachable', 'backend': BACKEND}
     except Exception:
         raise HTTPException(503, 'Depolama hazır değil')
 
@@ -130,6 +152,9 @@ def backup_status(authorization:str|None=Header(default=None)):
     user=current(authorization)
     if user['role'] != 'admin':
         raise HTTPException(403,'Yalnızca yöneticiler erişebilir')
+    if POSTGRES:
+        return {'status':'external_backup_pending','healthy':False,'backend':'postgres',
+                'message':'Kalıcı PostgreSQL depolaması etkin; bağımsız günlük yedek henüz doğrulanmadı'}
     path=Path(os.environ.get('SOCIALPLAN_BACKUP_STATUS', '/tmp/socialplan-backup-status.json'))
     if not path.is_file():
         return {'status':'missing','healthy':False,'message':'Henüz yedekleme durumu kaydedilmedi'}
@@ -149,14 +174,17 @@ def backup_status(authorization:str|None=Header(default=None)):
 
 @app.post('/api/register',status_code=201)
 def register(x:Register):
+    invite=os.environ.get('SOCIALPLAN_REGISTRATION_INVITE','')
+    if invite and not hmac.compare_digest(invite.encode('utf-8'),(x.invite_code or '').encode('utf-8')):
+        raise HTTPException(403,'Geçerli test kayıt kodu gerekli')
     email=check_email(x.email);password_valid(x.password)
     salt=secrets.token_hex(16)
     with db() as c:
         if c.execute('SELECT 1 FROM users WHERE email=?',(email,)).fetchone(): raise HTTPException(409,'Bu e-posta zaten kayıtlı')
         try:
-            cur=c.execute('INSERT INTO businesses(name) VALUES (?)',(x.business.strip(),))
-            c.execute('INSERT INTO users(business_id,email,salt,hash,role) VALUES (?,?,?,?,?)',(cur.lastrowid,email,salt,password_hash(x.password,salt),'admin'))
-        except sqlite3.IntegrityError: raise HTTPException(409,'Bu e-posta zaten kayıtlı')
+            business_id=c.execute('INSERT INTO businesses(name) VALUES (?) RETURNING id',(x.business.strip(),)).fetchone()['id']
+            c.execute('INSERT INTO users(business_id,email,salt,hash,role) VALUES (?,?,?,?,?)',(business_id,email,salt,password_hash(x.password,salt),'admin'))
+        except INTEGRITY_ERRORS: raise HTTPException(409,'Bu e-posta zaten kayıtlı')
     return {'message':'İşletme oluşturuldu. Giriş yapabilirsiniz.'}
 @app.post('/api/login')
 def login(x:Login):
@@ -185,9 +213,9 @@ def add_post(x:Post,authorization:str|None=Header(default=None)):
     if x.scheduled_at.astimezone(timezone.utc)<=datetime.now(timezone.utc):raise HTTPException(422,'Gelecek bir tarih seçin')
     with db() as c:
         if x.media_id is not None and not c.execute('SELECT 1 FROM media WHERE id=? AND business_id=?',(x.media_id,u['business_id'])).fetchone():raise HTTPException(404,'Medya bulunamadı')
-        cur=c.execute('INSERT INTO posts(business_id,creator_id,caption,scheduled_at,created_at,media_id) VALUES (?,?,?,?,?,?)',(u['business_id'],u['id'],x.caption,x.scheduled_at.isoformat(),datetime.now(timezone.utc).isoformat(),x.media_id))
-        record_audit(c,u,'post_created',cur.lastrowid)
-        return {'id':cur.lastrowid,'status':'draft'}
+        created=c.execute('INSERT INTO posts(business_id,creator_id,caption,scheduled_at,created_at,media_id) VALUES (?,?,?,?,?,?) RETURNING id',(u['business_id'],u['id'],x.caption,x.scheduled_at.astimezone(timezone.utc).isoformat(),datetime.now(timezone.utc).isoformat(),x.media_id)).fetchone()['id']
+        record_audit(c,u,'post_created',created)
+        return {'id':created,'status':'draft'}
 @app.post('/api/posts/{post_id}/approve')
 def approve(post_id:int,authorization:str|None=Header(default=None)):
     u=current(authorization)
@@ -219,7 +247,7 @@ def add_member(x:Member,authorization:str|None=Header(default=None)):
     email=check_email(x.email);password_valid(x.password);salt=secrets.token_hex(16)
     with db() as c:
         try:c.execute('INSERT INTO users(business_id,email,salt,hash,role) VALUES (?,?,?,?,?)',(u['business_id'],email,salt,password_hash(x.password,salt),x.role))
-        except sqlite3.IntegrityError:raise HTTPException(409,'Bu e-posta zaten kayıtlı')
+        except INTEGRITY_ERRORS:raise HTTPException(409,'Bu e-posta zaten kayıtlı')
     return {'message':'Üye eklendi'}
 @app.get('/')
 def home():return FileResponse(ROOT/'static'/'index.html',headers={'Cache-Control':'no-store'})
@@ -232,7 +260,7 @@ def edit_post(post_id:int,x:EditPost,authorization:str|None=Header(default=None)
     u=current(authorization)
     if x.scheduled_at.tzinfo is None or x.scheduled_at.astimezone(timezone.utc)<=datetime.now(timezone.utc):raise HTTPException(422,'Gelecek bir tarih seçin')
     with db() as c:
-        r=c.execute("UPDATE posts SET caption=?,scheduled_at=?,status='draft' WHERE id=? AND business_id=? AND status='draft' AND (creator_id=? OR ?='admin')",(x.caption,x.scheduled_at.isoformat(),post_id,u['business_id'],u['id'],u['role']))
+        r=c.execute("UPDATE posts SET caption=?,scheduled_at=?,status='draft' WHERE id=? AND business_id=? AND status='draft' AND (creator_id=? OR ?='admin')",(x.caption,x.scheduled_at.astimezone(timezone.utc).isoformat(),post_id,u['business_id'],u['id'],u['role']))
         if not r.rowcount:raise HTTPException(404,'Düzenlenebilir taslak bulunamadı')
         record_audit(c,u,'post_edited',post_id)
     return {'message':'Taslak güncellendi'}
@@ -250,7 +278,7 @@ def dashboard(authorization:str|None=Header(default=None)):
     u=current(authorization)
     with db() as c:
         counts={r['status']:r['n'] for r in c.execute('SELECT status,COUNT(*) n FROM posts WHERE business_id=? GROUP BY status',(u['business_id'],))}
-        members=c.execute('SELECT COUNT(*) FROM users WHERE business_id=?',(u['business_id'],)).fetchone()[0]
+        members=c.execute('SELECT COUNT(*) AS n FROM users WHERE business_id=?',(u['business_id'],)).fetchone()['n']
     return {'draft':counts.get('draft',0),'approved':counts.get('approved',0),'cancelled':counts.get('cancelled',0),'members':members,'instagram_connected':False,'auto_publish_enabled':False}
 
 @app.get('/api/dashboard/overview')
@@ -259,9 +287,11 @@ def dashboard_overview(authorization:str|None=Header(default=None)):
     u=current(authorization)
     now=datetime.now(timezone.utc).isoformat()
     with db() as c:
-        pending=c.execute("SELECT COUNT(*) FROM posts WHERE business_id=? AND status='draft'",(u['business_id'],)).fetchone()[0]
-        overdue=c.execute("SELECT COUNT(*) FROM posts WHERE business_id=? AND status='approved' AND julianday(scheduled_at)<julianday(?)",(u['business_id'],now)).fetchone()[0]
-        rows=c.execute("SELECT id,caption,scheduled_at,status FROM posts WHERE business_id=? AND status IN ('draft','approved') AND julianday(scheduled_at)>=julianday(?) ORDER BY julianday(scheduled_at),id LIMIT 8",(u['business_id'],now)).fetchall()
+        pending=c.execute("SELECT COUNT(*) AS n FROM posts WHERE business_id=? AND status='draft'",(u['business_id'],)).fetchone()['n']
+        date_expr='CAST(scheduled_at AS timestamptz)' if POSTGRES else 'julianday(scheduled_at)'
+        now_expr='CAST(? AS timestamptz)' if POSTGRES else 'julianday(?)'
+        overdue=c.execute(f"SELECT COUNT(*) AS n FROM posts WHERE business_id=? AND status='approved' AND {date_expr}<{now_expr}",(u['business_id'],now)).fetchone()['n']
+        rows=c.execute(f"SELECT id,caption,scheduled_at,status FROM posts WHERE business_id=? AND status IN ('draft','approved') AND {date_expr}>={now_expr} ORDER BY {date_expr},id LIMIT 8",(u['business_id'],now)).fetchall()
         jobs=c.execute("SELECT status,COUNT(*) AS n FROM publish_jobs WHERE business_id=? GROUP BY status",(u['business_id'],)).fetchall()
     upcoming=[{'id':row['id'],'caption':row['caption'][:140],
                'scheduled_at':row['scheduled_at'],'status':row['status'],
@@ -299,6 +329,21 @@ async def upload_media(file:UploadFile=File(...),authorization:str|None=Header(d
         raise HTTPException(415,'Dosya içeriği bildirilen medya türüyle uyuşmuyor')
     await file.seek(0)
     name=uuid.uuid4().hex+allowed[file.content_type]
+    if POSTGRES:
+        # Read at most one bounded upload into memory; persist metadata + bytes atomically.
+        try:
+            payload=await file.read(MAX_UPLOAD+1)
+            if len(payload)>MAX_UPLOAD:raise HTTPException(413,'Dosya 25 MB sınırını aşıyor')
+            with db() as c:
+                c.execute('SELECT pg_advisory_xact_lock(6082027)')
+                used=c.execute('SELECT COALESCE(SUM(octet_length(payload)),0) AS n FROM media').fetchone()['n']
+                if used+len(payload)>MAX_PG_MEDIA_BYTES:
+                    raise HTTPException(507,'Test medya depolama sınırına ulaşıldı')
+                mid=c.execute('INSERT INTO media(business_id,filename,mime,created_at,payload) VALUES (?,?,?,?,?) RETURNING id',
+                    (u['business_id'],name,file.content_type,datetime.now(timezone.utc).isoformat(),payload)).fetchone()['id']
+            return {'id':mid,'size':len(payload),'url':f'/api/media/{mid}'}
+        finally:
+            await file.close()
     directory=MEDIA/str(u['business_id']);directory.mkdir(parents=True,exist_ok=True)
     target=directory/name
     size=0
@@ -310,7 +355,7 @@ async def upload_media(file:UploadFile=File(...),authorization:str|None=Header(d
                 out.write(chunk)
         if not size:raise HTTPException(422,'Boş dosya yüklenemez')
         with db() as c:
-            mid=c.execute('INSERT INTO media(business_id,filename,mime,created_at) VALUES (?,?,?,?)',(u['business_id'],name,file.content_type,datetime.now(timezone.utc).isoformat())).lastrowid
+            mid=c.execute('INSERT INTO media(business_id,filename,mime,created_at) VALUES (?,?,?,?) RETURNING id',(u['business_id'],name,file.content_type,datetime.now(timezone.utc).isoformat())).fetchone()['id']
         return {'id':mid,'size':size,'url':f'/api/media/{mid}'}
     except BaseException:
         target.unlink(missing_ok=True)
@@ -320,6 +365,11 @@ async def upload_media(file:UploadFile=File(...),authorization:str|None=Header(d
 @app.get('/api/media/{media_id}')
 def get_media(media_id:int,authorization:str|None=Header(default=None)):
     u=current(authorization)
+    if POSTGRES:
+        with db() as c:
+            r=c.execute('SELECT payload,mime FROM media WHERE id=? AND business_id=?',(media_id,u['business_id'])).fetchone()
+        if not r:raise HTTPException(404,'Medya bulunamadı')
+        return Response(content=bytes(r['payload']),media_type=r['mime'],headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
     with db() as c:r=c.execute('SELECT filename,mime FROM media WHERE id=? AND business_id=?',(media_id,u['business_id'])).fetchone()
     if not r:raise HTTPException(404,'Medya bulunamadı')
     path=MEDIA/str(u['business_id'])/r['filename']
@@ -338,7 +388,7 @@ def export_csv(authorization:str|None=Header(default=None)):
         if value.lstrip(' \t\r\n').startswith(('=', '+', '-', '@')) or value.startswith(('\t', '\r', '\n')):
             return "'" + value
         return value
-    f=io.StringIO();f.write('\ufeff');w=csv.writer(f);w.writerow(['ID','Açıklama','Planlanan tarih','Durum','Oluşturulma']);w.writerows(tuple(safe_csv_cell(v) for v in r) for r in rows)
+    f=io.StringIO();f.write('\ufeff');w=csv.writer(f);w.writerow(['ID','Açıklama','Planlanan tarih','Durum','Oluşturulma']);w.writerows(tuple(safe_csv_cell(r[k]) for k in ('id','caption','scheduled_at','status','created_at')) for r in rows)
     return StreamingResponse(iter([f.getvalue().encode('utf-8')]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename="socialplan_icerikler.csv"','Cache-Control':'no-store'})
 
 @app.get('/api/publishing/status')
@@ -595,9 +645,12 @@ def prepare_publish_job(post_id:int,authorization:str|None=Header(default=None))
         existing=c.execute('SELECT id,status FROM publish_jobs WHERE business_id=? AND post_id=?',(u['business_id'],post_id)).fetchone()
         if existing:
             return {'job_id':existing['id'],'status':existing['status'],'created':False,'published':False}
-        cursor=c.execute('INSERT INTO publish_jobs(business_id,post_id,status,created_at,updated_at) VALUES(?,?,?,?,?)',(u['business_id'],post_id,'pending',now,now))
+        inserted=c.execute('INSERT INTO publish_jobs(business_id,post_id,status,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(business_id,post_id) DO NOTHING RETURNING id',(u['business_id'],post_id,'pending',now,now)).fetchone()
+        if not inserted:
+            existing=c.execute('SELECT id,status FROM publish_jobs WHERE business_id=? AND post_id=?',(u['business_id'],post_id)).fetchone()
+            return {'job_id':existing['id'],'status':existing['status'],'created':False,'published':False}
         record_audit(c,u,'publish_prepared',post_id)
-        return {'job_id':cursor.lastrowid,'status':'pending','created':True,'published':False}
+        return {'job_id':inserted['id'],'status':'pending','created':True,'published':False}
 
 @app.get('/api/admin/publishing-jobs')
 def list_publish_jobs(authorization:str|None=Header(default=None)):

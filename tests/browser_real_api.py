@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
         page.locator('[data-tab="dashboard"]').click()
         page.locator('#upcomingList').get_by_text('Onaylı',exact=False).wait_for(timeout=15000)
         assert page.locator('#statApproved').inner_text()=='1'
-        assert client.get('/api/health').json()['version']=='5.9' 
+        assert client.get('/api/health').json()['version']=='6.0' 
         page.locator('#logoutBtn').click()
         page.locator('#auth').wait_for(state='visible',timeout=15000)
         assert not errors,errors

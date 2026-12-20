@@ -246,3 +246,11 @@ henüz canlı ortamda doğrulanmamıştır. Eski servisi değiştirmeyin.
 - Instagram canlı bağlantısı ve otomatik yayın henüz doğrulanmadı. Gerçek veriler için kalıcı depolama ve doğrulanmış yedek gerekir.
 
 - Mobil tarayıcı testi: `python -m pip install playwright`, `python -m playwright install chromium`, ardından `python tests/browser_real_api.py`. Sistem Chromium kullanılacaksa `CHROMIUM_EXECUTABLE` tanımlanabilir. Testler tarihi dinamik olarak seçer ve üretim verisine dokunmaz.
+
+## SocialPlan 6.0 — Kalıcı PostgreSQL test dalı
+
+- `SOCIALPLAN_DB_BACKEND=postgres` seçildiğinde çalışma için `SOCIALPLAN_DATABASE_URL` (pooled), şema kurulumu için `SOCIALPLAN_DATABASE_URL_DIRECT` (direct) zorunludur. Bunlar sadece sunucunun gizli ortam değişkenlerine girilir; GitHub'a yazılmaz. Güvenli TLS bağlantısı zorunludur.
+- Yeni proje ve `socialplan_v60` şeması kullanılır. 5.8/5.9 verisi kendiliğinden taşınmaz. SQLite'a sessiz geri dönüş yoktur. Medya baytları veritabanında saklanır; test yüklemeleri 25 MiB/dosya ve toplam 150 MiB ile sınırlıdır. Nesne deposu üretim geçişi için ayrıca değerlendirilmeli.
+- İsteğe bağlı `SOCIALPLAN_REGISTRATION_INVITE` ayarı yeni işletme kaydını bir test kayıt kodu ile sınırlar. Gerçek Instagram anahtarları bu test ortamına eklenmez.
+- `SOCIALPLAN_AUTO_BACKUP=0` olmalıdır: eski SQLite yedekleyicisi PostgreSQL verisini yedeklemez. Yönetici ekranı bağımsız yedek doğrulanana kadar uyarı gösterir. Neon anlık kurtarma geçmişi günlük harici yedekle eşdeğer değildir.
+- GitHub Actions'ta bağımsız PostgreSQL 18 servisinde şema, iki işletme ayrımı, medya, onay, kuyruk, CSV, şifreli token ve yeni süreçte yeniden okuma test edilir. Üretim verisi ve bağlantı bilgileri CI'a gönderilmez.

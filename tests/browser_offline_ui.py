@@ -24,6 +24,7 @@ def respond(route):
         return route.fulfill(status=200,content_type='application/manifest+json',body='{}')
     if path=='/icon.svg':
         return route.fulfill(status=200,content_type='image/svg+xml',body=(ROOT/'static/icon.svg').read_text())
+    if path=='/api/health':return answer({'status':'ok','registration_invite_required':False})
     if path=='/api/register' and method=='POST':
         state['registered']=True;return answer({'message':'İşletme oluşturuldu.'},201)
     if path=='/api/login' and method=='POST':

@@ -54,5 +54,5 @@ def test_dashboard_overview_counts_all_posts_and_orders_by_actual_time(tmp_path,
 
 def test_dashboard_ui_matches_release_version():
     index=(Path(__file__).resolve().parents[1]/'static'/'index.html').read_text()
-    assert 'İçerik Yönetim Paneli v5.9' in index
+    assert 'İçerik Yönetim Paneli v6.0' in index
     assert 'İçerik Yönetim Paneli v3.2' not in index

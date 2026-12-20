@@ -51,7 +51,7 @@ def load_token(connection, business_id: int, provider: str):
     if row is None:
         return None
     try:
-        return cipher_from_environment().decrypt(row[0]).decode('utf-8')
+        return cipher_from_environment().decrypt(row['encrypted_token'] if isinstance(row, dict) else row[0]).decode('utf-8')
     except InvalidToken as exc:
         raise RuntimeError('Token çözülemedi; anahtar değişmiş veya veri bozulmuş') from exc
 

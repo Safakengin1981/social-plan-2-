@@ -7,7 +7,7 @@ def test_lifespan_starts_scheduler_once():
         with TestClient(app) as client:
             r=client.get("/api/health")
             assert r.status_code == 200
-            assert r.json()["version"] == "5.9"
+            assert r.json()["version"] == "6.0"
         start.assert_called_once_with()
 
 def test_no_deprecated_startup_hooks():

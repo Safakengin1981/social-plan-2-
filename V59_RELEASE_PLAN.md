@@ -1,17 +1,8 @@
-# SocialPlan 5.9 — Güvenli dağıtım notu
+# SocialPlan 5.9 — Güvenli dağıtım
 
-## Kaynak
-- Temel alınan çalışan Render commit'i: `fa339998f8a97c5df40a959c9b119f59e1f69476`.
-- Gerçek çalışan uygulama, bu commit'teki Dockerfile tarafından `SocialPlan_5_8_Yeniden_Baslatma_Testi.zip.zip` arşivinden açılıyor.
-- 5.9 geliştirme arşivi: `SocialPlan_5_9_Genel_Bakis_Test.zip` (sohbette oluşturuldu; henüz GitHub'a aktarılmadı).
-
-## Dağıtım öncesi zorunlu kontroller
-1. 5.9 arşivindeki Python ve statik dosyaları kaynak kontrolüne aktar; `data/*.sqlite3`, yüklemeler, oturumlar ve sırları kesinlikle aktarma.
-2. Dockerfile'ı yeni kaynaklarla tutarlı hale getir; eski 5.8 arşivinden kurulum yapmaya devam etmemeli.
-3. Testleri çalıştır; test veritabanı ile üretim veritabanını ayır.
-4. Yedek ve geri dönüş planını doğrula.
-5. Önce ayrı Render test servisine dağıt; canlı `socialplan-v58-test` servisini değiştirme.
-6. Giriş, işletme ayrımı, içerik oluşturma, onay, iptal, yedek, gösterge paneli ve Meta yayınlamama güvenliğini doğrula.
-
-## Durum
-Bu dal hazırlık amaçlıdır. Canlı servise dağıtım yapılmadı.
+- Çalışan 5.8 Render servisine ve verilerine dokunmayın.
+- Bu dal, veri/medya/sır içermeyen 5.9 kaynak arşivinden kurulmuştur; Docker doğrudan kaynak dosyalarını kullanır.
+- Testlerde geçici örnek veritabanı kullanılır. GitHub Actions testleri otomatik çalıştırır; dağıtım yapmaz.
+- Ayrı ücretsiz test ortamı varsa yalnızca örnek veri kullanın. Ücretsiz Render dosya sistemi kalıcı değildir. Ücretli kalıcı disk için ayrıca maliyet onayı gerekir.
+- Canlı geçişten önce doğrulanmış yedek/geri yükleme, Render disk kalıcılığı ve yeniden başlatma, giriş, işletme izolasyonu, gönderi ve onay akışı kontrol edilmelidir.
+- Instagram gerçek hesap bağlantısı ve yayınlama doğrulanmadı. Gerçek Meta kimlik bilgileri eklenmeden ve açık canlı geçiş onayı alınmadan yayın yapılmamalıdır.

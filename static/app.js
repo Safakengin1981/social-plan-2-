@@ -21,7 +21,19 @@ async function dashboard(){
  const s=await api('/dashboard');
  for(const [id,key] of [['statDraft','draft'],['statApproved','approved'],['statCancelled','cancelled'],['statMembers','members']])el(id).textContent=s[key];
  const panel=el('backupPanel');panel.classList.toggle('hidden',role!=='admin');el('auditPanel').classList.toggle('hidden',role!=='admin');
+ await dashboardOverview();
  if(role==='admin')await backupHealth();
+}
+async function dashboardOverview(){
+ const upcoming=el('upcomingList'),alerts=el('dashboardAlerts');
+ upcoming.textContent='Yükleniyor…';alerts.textContent='Yükleniyor…';
+ try{
+  const data=await api('/dashboard/overview');upcoming.replaceChildren();alerts.replaceChildren();
+  if(!data.upcoming.length)upcoming.textContent='Yaklaşan planlı içerik bulunmuyor.';
+  for(const item of data.upcoming){const p=document.createElement('p');p.className='post';p.textContent=`${new Date(item.scheduled_at).toLocaleString('tr-TR')} • ${item.status==='draft'?'Taslak':'Onaylı'} • ${item.caption}`;upcoming.append(p);}
+  for(const note of data.alerts){const p=document.createElement('p');p.className='hint';p.textContent=note;alerts.append(p);}
+  if(!data.alerts.length)alerts.textContent='Yeni uyarı bulunmuyor.';
+ }catch(e){upcoming.textContent='Özet alınamadı: '+e.message;alerts.textContent='Uyarılar yüklenemedi.';}
 }
 async function backupHealth(){
  const label=el('backupText');label.textContent='Kontrol ediliyor…';
